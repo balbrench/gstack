@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# gstack-doctor — preflight + health check for a gstack install
+#
+# Usage:
+#   gstack-doctor              — full check: prerequisites, browser, install
+#                                state, optional tools, API keys
+#   gstack-doctor --preflight  — hard prerequisites only (bun, git, node on
+#                                Windows). Silent on success. Used by ./setup
+#                                to fail fast with actionable messages instead
+#                                of dying mid-build.
+#
+# Exit codes:
+#   0 — all required checks pass (optional-tool warnings don't fail)
+#   1 — one or more required checks fail
+#
+# Never prints secret values — API keys are reported as set / not set only.
+#
+# Env overrides:
+#   GSTACK_DIR — override auto-detected gstack root (default: parent of bin/)
+set -uo pipefail
+
+GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+
+IS_WINDOWS=0
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT) IS_WINDOWS=1 ;;
+esac
+
+PREFLIGHT=0
+case "${1:-}" in
+  --preflight) PREFLIGHT=1 ;;
+  -h|--help)
+    sed -n '2,/^[^#]/{ /^#/s/^# \{0,1\}//p; }' "$0"
+    exit 0
+    ;;
+  "") ;;
+  *) echo "Unknown option: $1 (expected --preflight)" >&2; exit 1 ;;
+esac
+
+# Colors only on a real terminal.
+if [ -t 1 ]; then
+  _GRN=$'\033[32m'; _RED=$'\033[31m'; _YLW=$'\033[33m'; _DIM=$'\033[2m'; _RST=$'\033[0m'
+else
+  _GRN=""; _RED=""; _YLW=""; _DIM=""; _RST=""
+fi
+
+FAILURES=0
+
+# row STATUS NAME DETAIL — STATUS is ok|warn|fail|skip
+row() {
+  local status="$1" name="$2" detail="${3:-}"
+  local mark
+  case "$status" in
+    ok)   mark="${_GRN}ok${_RST}  " ;;
+    warn) mark="${_YLW}warn${_RST}" ;;
+    fail) mark="${_RED}FAIL${_RST}"; FAILURES=$((FAILURES + 1)) ;;
+    skip) mark="${_DIM}--${_RST}  " ;;
+  esac
+  printf '  %s %-22s %s\n' "$mark" "$name" "${_DIM}${detail}${_RST}"
+}
+
+header() {
+  [ "$PREFLIGHT" -eq 1 ] && return 0
+  printf '\n%s\n' "$1"
+}
+
+version_of() { "$1" --version 2>/dev/null | head -1 | tr -d '\r'; }
+
+# ─── Required prerequisites ──────────────────────────────────────────────────
+check_required() {
+  header "Required"
+  if command -v bun >/dev/null 2>&1; then
+    [ "$PREFLIGHT" -eq 0 ] && row ok "bun" "$(version_of bun)"
+  else
+    row fail "bun" "not found — install: curl -fsSL https://bun.sh/install | bash"
+  fi
+
+  if command -v git >/dev/null 2>&1; then
+    [ "$PREFLIGHT" -eq 0 ] && row ok "git" "$(git --version 2>/dev/null | tr -d '\r')"
+  else
+    row fail "git" "not found — install: https://git-scm.com/"
+  fi
+
+  if [ "$IS_WINDOWS" -eq 1 ]; then
+    if command -v node >/dev/null 2>&1; then
+      [ "$PREFLIGHT" -eq 0 ] && row ok "node (Windows)" "$(version_of node)"
+    else
+      row fail "node (Windows)" "required on Windows for browser skills (oven-sh/bun#4253) — https://nodejs.org/"
+    fi
+  fi
+}
+
+# ─── Browser ─────────────────────────────────────────────────────────────────
+chromium_launches() {
+  command -v bun >/dev/null 2>&1 || return 1
+  [ -d "$GSTACK_DIR/node_modules/playwright" ] || return 1
+  if [ "$IS_WINDOWS" -eq 1 ]; then
+    ( cd "$GSTACK_DIR" && node -e "const { chromium } = require('playwright'); (async () => { const b = await chromium.launch(); await b.close(); })()" ) >/dev/null 2>&1
+  else
+    ( cd "$GSTACK_DIR" && bun --eval 'import { chromium } from "playwright"; const browser = await chromium.launch(); await browser.close();' ) >/dev/null 2>&1
+  fi
+}
+
+check_browser() {
+  header "Browser (needed by /browse, /qa, /design-review, /benchmark, /canary, make-pdf)"
+  if [ ! -d "$GSTACK_DIR/node_modules" ]; then
+    row warn "playwright" "dependencies not installed yet — run ./setup"
+    return 0
+  fi
+  if chromium_launches; then
+    row ok "chromium" "launches"
+  else
+    row warn "chromium" "cannot launch — run: cd $GSTACK_DIR && bunx playwright install chromium"
+  fi
+}
+
+# ─── Install state ───────────────────────────────────────────────────────────
+check_install() {
+  header "Install state"
+  local ver
+  ver="$(cat "$GSTACK_DIR/VERSION" 2>/dev/null || echo unknown)"
+  row ok "gstack" "v$ver at $GSTACK_DIR"
+
+  if [ -x "$GSTACK_DIR/browse/dist/browse" ]; then
+    row ok "browse binary" "built"
+  else
+    row warn "browse binary" "not built — run ./setup"
+  fi
+
+  if [ -f "$HOME/.claude/skills/gstack/SKILL.md" ] || [ -L "$HOME/.claude/skills/gstack" ] \
+     || [ -f "$HOME/.claude/skills/qa/SKILL.md" ] || [ -f "$HOME/.claude/skills/gstack-qa/SKILL.md" ]; then
+    row ok "claude skills" "linked in ~/.claude/skills"
+  else
+    row warn "claude skills" "not linked — run ./setup (skip if you only use another host)"
+  fi
+
+  for _host_root in "codex:$HOME/.codex/skills/gstack" "opencode:$HOME/.config/opencode/skills/gstack" \
+                    "factory:$HOME/.factory/skills/gstack" "kiro:$HOME/.kiro/skills/gstack" \
+                    "cursor:$HOME/.cursor/skills/gstack" "slate:$HOME/.slate/skills/gstack"; do
+    _h="${_host_root%%:*}"; _r="${_host_root#*:}"
+    if [ -e "$_r" ]; then
+      row ok "$_h skills" "linked"
+    fi
+  done
+}
+
+# ─── Optional tools + auth ───────────────────────────────────────────────────
+check_optional() {
+  header "Optional tools (skills degrade gracefully without these)"
+
+  if command -v gh >/dev/null 2>&1; then
+    if gh auth status >/dev/null 2>&1; then
+      row ok "gh" "authenticated (used by /ship, /spec, /review PRs)"
+    else
+      row warn "gh" "installed but not authenticated — run: gh auth login"
+    fi
+  else
+    row skip "gh" "not installed — /ship and /spec skip PR/issue steps"
+  fi
+
+  if command -v codex >/dev/null 2>&1; then
+    if [ -f "$HOME/.codex/auth.json" ]; then
+      row ok "codex" "installed + auth file present (used by /codex, codex_reviews)"
+    else
+      row warn "codex" "installed but no auth — run: codex login"
+    fi
+  else
+    row skip "codex" "not installed — /codex and cross-model reviews unavailable"
+  fi
+
+  if command -v gemini >/dev/null 2>&1; then
+    row ok "gemini" "installed (used by /retro global)"
+  else
+    row skip "gemini" "not installed — /retro global skips Gemini sessions"
+  fi
+
+  if command -v ngrok >/dev/null 2>&1; then
+    row ok "ngrok" "installed (used by /pair-agent remote tunnels)"
+  else
+    row skip "ngrok" "not installed — /pair-agent works same-machine only"
+  fi
+
+  header "API keys (presence only — values are never printed)"
+  if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${GSTACK_ANTHROPIC_API_KEY:-}" ]; then
+    row ok "ANTHROPIC_API_KEY" "set (paid evals, gbrain embeddings)"
+  else
+    row skip "ANTHROPIC_API_KEY" "not set — only needed for paid evals / gbrain embeddings"
+  fi
+  if [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${GSTACK_OPENAI_API_KEY:-}" ]; then
+    row ok "OPENAI_API_KEY" "set (design image generation)"
+  else
+    row skip "OPENAI_API_KEY" "not set — /design-shotgun needs it (or \$D setup)"
+  fi
+}
+
+# ─── Disk ────────────────────────────────────────────────────────────────────
+check_disk() {
+  header "Disk"
+  local free_kb
+  free_kb="$(df -Pk "$GSTACK_DIR" 2>/dev/null | awk 'NR==2 { print $4 }')"
+  if [ -z "$free_kb" ]; then
+    row skip "free space" "could not determine"
+  elif [ "$free_kb" -lt 2097152 ]; then  # < 2 GB: builds + Chromium get tight
+    row warn "free space" "$((free_kb / 1024)) MB free — builds + Chromium need ~2 GB"
+  else
+    row ok "free space" "$((free_kb / 1048576)) GB free"
+  fi
+}
+
+check_required
+if [ "$PREFLIGHT" -eq 0 ]; then
+  check_browser
+  check_install
+  check_optional
+  check_disk
+  echo ""
+  if [ "$FAILURES" -gt 0 ]; then
+    echo "${_RED}$FAILURES required check(s) failed.${_RST} Fix the FAIL lines above, then re-run ./setup."
+  else
+    echo "${_GRN}All required checks pass.${_RST} warn/-- lines are optional features."
+  fi
+fi
+
+[ "$FAILURES" -gt 0 ] && exit 1
+exit 0

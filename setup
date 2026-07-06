@@ -34,6 +34,18 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*|Windows_NT) IS_WINDOWS=1 ;;
 esac
 
+# Fail fast on missing hard prerequisites (git; node on Windows — bun was
+# checked above) with actionable messages, instead of dying mid-build with
+# whatever error the first git/node call happens to produce. Silent when
+# everything passes. `|| exit 1` (not bare invocation) so the set -e abort
+# happens here with the doctor's diagnostics as the last output.
+if [ -x "$SOURCE_GSTACK_DIR/bin/gstack-doctor" ]; then
+  "$SOURCE_GSTACK_DIR/bin/gstack-doctor" --preflight || {
+    echo "gstack setup failed: missing prerequisites (see above). Run bin/gstack-doctor for a full report." >&2
+    exit 1
+  }
+fi
+
 # ─── Symlink-or-copy helper ───────────────────────────────────
 # On macOS/Linux: create a symlink (existing behavior).
 # On Windows without Developer Mode (MSYS2/Git Bash): plain ln -snf silently

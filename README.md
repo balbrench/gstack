@@ -33,16 +33,19 @@ Fork it. Improve it. Make it yours. And if you want to hate on free open source 
 
 ## Quick start
 
-1. Install gstack (30 seconds — see below)
-2. Run `/office-hours` — describe what you're building
-3. Run `/plan-ceo-review` on any feature idea
-4. Run `/review` on any branch with changes
-5. Run `/qa` on your staging URL
-6. Stop there. You'll know if this is for you.
+1. Install gstack (one command — see below)
+2. Verify it: `~/.claude/skills/gstack/bin/gstack-doctor` — green/red checklist of everything gstack needs
+3. Run `/office-hours` — describe what you're building
+4. Run `/plan-ceo-review` on any feature idea
+5. Run `/review` on any branch with changes
+6. Run `/qa` on your staging URL
+7. Stop there. You'll know if this is for you.
 
-## Install — 30 seconds
+## Install — one command
 
 **Requirements:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/), [Bun](https://bun.sh/) v1.0+, [Node.js](https://nodejs.org/) (Windows only)
+
+First run compiles the binaries and downloads Playwright's Chromium (~150MB), so expect a few minutes, not thirty seconds. If the browser download fails (offline, corporate proxy), setup still installs every non-browser skill and prints the one command to finish later. No API key is needed to install.
 
 ### Step 1: Install on your machine
 
@@ -455,6 +458,8 @@ Data is stored in [Supabase](https://supabase.com) (open source Firebase alterna
 **Local analytics are always available.** Run `gstack-analytics` to see your personal usage dashboard from the local JSONL file — no remote data needed.
 
 ## Troubleshooting
+
+**Start here:** `~/.claude/skills/gstack/bin/gstack-doctor` — one command, a green/red checklist of everything gstack needs (bun, git, Chromium, gh/codex auth, API keys, install state) with the fix for each red line. No secrets printed, ever.
 
 **Skill not showing up?** `cd ~/.claude/skills/gstack && ./setup`
 
