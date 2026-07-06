@@ -138,22 +138,44 @@ fi
 # Setup creates REAL directories with a SKILL.md symlink inside (so Claude
 # discovers them as top-level skills), not top-level symlinks — and the gstack
 # repo itself may live outside ~/.claude/skills (README "Other AI Agents"
-# path). So: scan every entry unconditionally, follow either the entry's own
-# symlink or its SKILL.md symlink, and remove entries that point into gstack.
+# path). So: scan every entry, follow either the entry's own symlink or its
+# SKILL.md symlink, and remove entries that point into THIS gstack install.
+#
+# Match against known gstack roots, not any path containing "/gstack/" — a
+# user's unrelated skill whose SKILL.md happens to live under some other
+# directory named gstack must survive. And never rm -rf a real directory:
+# setup only ever puts symlinks inside it, so remove those and rmdir; if the
+# user added their own files alongside, the rmdir fails and their files stay.
 CLAUDE_SKILLS="$HOME/.claude/skills"
+_is_gstack_target() {
+  case "$1" in
+    "$GSTACK_DIR"/*|"$CLAUDE_SKILLS/gstack"/*|gstack/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 if [ -d "$CLAUDE_SKILLS" ]; then
   for _ENTRY in "$CLAUDE_SKILLS"/*; do
     _NAME="$(basename "$_ENTRY")"
     [ "$_NAME" = "gstack" ] && continue
-    _TARGET=""
     if [ -L "$_ENTRY" ]; then
       _TARGET="$(readlink "$_ENTRY" 2>/dev/null || true)"
+      if _is_gstack_target "$_TARGET"; then
+        rm -f "$_ENTRY"
+        REMOVED+=("claude/$_NAME")
+      fi
     elif [ -d "$_ENTRY" ] && [ -L "$_ENTRY/SKILL.md" ]; then
       _TARGET="$(readlink "$_ENTRY/SKILL.md" 2>/dev/null || true)"
+      if _is_gstack_target "$_TARGET"; then
+        rm -f "$_ENTRY/SKILL.md"
+        # sections/ is the only other thing setup links inside a skill dir.
+        [ -L "$_ENTRY/sections" ] && rm -f "$_ENTRY/sections"
+        if rmdir "$_ENTRY" 2>/dev/null; then
+          REMOVED+=("claude/$_NAME")
+        else
+          REMOVED+=("claude/$_NAME/SKILL.md (dir kept: contains non-gstack files)")
+        fi
+      fi
     fi
-    case "$_TARGET" in
-      gstack/*|*/gstack/*) rm -rf "$_ENTRY"; REMOVED+=("claude/$_NAME") ;;
-    esac
   done
 
   if [ -d "$CLAUDE_SKILLS/gstack" ] || [ -L "$CLAUDE_SKILLS/gstack" ]; then
@@ -191,7 +213,11 @@ for _HOST_ROOT in \
   _HOST="${_HOST_ROOT%%:*}"
   _ROOT="${_HOST_ROOT#*:}"
   [ -d "$_ROOT" ] || continue
-  for _ITEM in "$_ROOT"/gstack*; do
+  # Exactly `gstack` and `gstack-<skill>` — setup's naming scheme. A broader
+  # gstack* would eat a user's own gstackfoo/ directory in a skills tree that
+  # existed before gstack did (auto-detect treats these trees as host signals,
+  # so they routinely predate the install).
+  for _ITEM in "$_ROOT"/gstack "$_ROOT"/gstack-*; do
     [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
     rm -rf "$_ITEM"
     REMOVED+=("$_HOST/$(basename "$_ITEM")")
