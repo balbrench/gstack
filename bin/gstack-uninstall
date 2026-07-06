@@ -12,6 +12,9 @@
 #   ~/.codex/skills/gstack*       — Codex skill install + per-skill symlinks
 #   ~/.factory/skills/gstack*     — Factory Droid skill install + per-skill symlinks
 #   ~/.kiro/skills/gstack*        — Kiro skill install + per-skill symlinks
+#   ~/.config/opencode/skills/gstack* — OpenCode skill install + per-skill symlinks
+#   ~/.cursor/skills/gstack*      — Cursor skill install + per-skill symlinks
+#   ~/.slate/skills/gstack*       — Slate skill install + per-skill symlinks
 #   ~/.gstack/                    — global state (config, analytics, sessions, projects,
 #                                   repos, installation-id, browse error logs)
 #   .claude/skills/gstack*        — project-local skill install (--local installs)
@@ -66,6 +69,9 @@ if [ "$FORCE" -eq 0 ]; then
   [ -d "$HOME/.codex/skills" ] && echo "  ~/.codex/skills/gstack*"
   [ -d "$HOME/.factory/skills" ] && echo "  ~/.factory/skills/gstack*"
   [ -d "$HOME/.kiro/skills" ] && echo "  ~/.kiro/skills/gstack*"
+  [ -d "$HOME/.config/opencode/skills" ] && echo "  ~/.config/opencode/skills/gstack*"
+  [ -d "$HOME/.cursor/skills" ] && echo "  ~/.cursor/skills/gstack*"
+  [ -d "$HOME/.slate/skills" ] && echo "  ~/.slate/skills/gstack*"
   [ "$KEEP_STATE" -eq 0 ] && [ -d "$STATE_DIR" ] && echo "  $STATE_DIR"
 
   if [ -n "$_GIT_ROOT" ]; then
@@ -129,21 +135,31 @@ if [ -d "$STATE_DIR/projects" ]; then
 fi
 
 # ─── Remove global Claude skills ────────────────────────────
+# Setup creates REAL directories with a SKILL.md symlink inside (so Claude
+# discovers them as top-level skills), not top-level symlinks — and the gstack
+# repo itself may live outside ~/.claude/skills (README "Other AI Agents"
+# path). So: scan every entry unconditionally, follow either the entry's own
+# symlink or its SKILL.md symlink, and remove entries that point into gstack.
 CLAUDE_SKILLS="$HOME/.claude/skills"
-if [ -d "$CLAUDE_SKILLS/gstack" ] || [ -L "$CLAUDE_SKILLS/gstack" ]; then
-  # Remove per-skill symlinks that point into gstack/
-  for _LINK in "$CLAUDE_SKILLS"/*; do
-    [ -L "$_LINK" ] || continue
-    _NAME="$(basename "$_LINK")"
+if [ -d "$CLAUDE_SKILLS" ]; then
+  for _ENTRY in "$CLAUDE_SKILLS"/*; do
+    _NAME="$(basename "$_ENTRY")"
     [ "$_NAME" = "gstack" ] && continue
-    _TARGET="$(readlink "$_LINK" 2>/dev/null || true)"
+    _TARGET=""
+    if [ -L "$_ENTRY" ]; then
+      _TARGET="$(readlink "$_ENTRY" 2>/dev/null || true)"
+    elif [ -d "$_ENTRY" ] && [ -L "$_ENTRY/SKILL.md" ]; then
+      _TARGET="$(readlink "$_ENTRY/SKILL.md" 2>/dev/null || true)"
+    fi
     case "$_TARGET" in
-      gstack/*|*/gstack/*) rm -f "$_LINK"; REMOVED+=("claude/$_NAME") ;;
+      gstack/*|*/gstack/*) rm -rf "$_ENTRY"; REMOVED+=("claude/$_NAME") ;;
     esac
   done
 
-  rm -rf "$CLAUDE_SKILLS/gstack"
-  REMOVED+=("~/.claude/skills/gstack")
+  if [ -d "$CLAUDE_SKILLS/gstack" ] || [ -L "$CLAUDE_SKILLS/gstack" ]; then
+    rm -rf "$CLAUDE_SKILLS/gstack"
+    REMOVED+=("~/.claude/skills/gstack")
+  fi
 fi
 
 # ─── Remove project-local Claude skills (--local installs) ──
@@ -161,35 +177,26 @@ if [ -n "$_GIT_ROOT" ] && [ -d "$_GIT_ROOT/.claude/skills" ]; then
   fi
 fi
 
-# ─── Remove Codex skills ────────────────────────────────────
-CODEX_SKILLS="$HOME/.codex/skills"
-if [ -d "$CODEX_SKILLS" ]; then
-  for _ITEM in "$CODEX_SKILLS"/gstack*; do
+# ─── Remove external-host skills (Codex, Factory, Kiro, OpenCode, Cursor, Slate) ──
+# One loop over every host that gets a global skills install, so a newly wired
+# host can't be forgotten here. Hermes/OpenClaw/gbrain don't get skill installs
+# from ./setup (methodology-artifact hosts), so they have nothing to remove.
+for _HOST_ROOT in \
+  "codex:$HOME/.codex/skills" \
+  "factory:$HOME/.factory/skills" \
+  "kiro:$HOME/.kiro/skills" \
+  "opencode:$HOME/.config/opencode/skills" \
+  "cursor:$HOME/.cursor/skills" \
+  "slate:$HOME/.slate/skills"; do
+  _HOST="${_HOST_ROOT%%:*}"
+  _ROOT="${_HOST_ROOT#*:}"
+  [ -d "$_ROOT" ] || continue
+  for _ITEM in "$_ROOT"/gstack*; do
     [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
     rm -rf "$_ITEM"
-    REMOVED+=("codex/$(basename "$_ITEM")")
+    REMOVED+=("$_HOST/$(basename "$_ITEM")")
   done
-fi
-
-# ─── Remove Factory Droid skills ────────────────────────────
-FACTORY_SKILLS="$HOME/.factory/skills"
-if [ -d "$FACTORY_SKILLS" ]; then
-  for _ITEM in "$FACTORY_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    rm -rf "$_ITEM"
-    REMOVED+=("factory/$(basename "$_ITEM")")
-  done
-fi
-
-# ─── Remove Kiro skills ─────────────────────────────────────
-KIRO_SKILLS="$HOME/.kiro/skills"
-if [ -d "$KIRO_SKILLS" ]; then
-  for _ITEM in "$KIRO_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    rm -rf "$_ITEM"
-    REMOVED+=("kiro/$(basename "$_ITEM")")
-  done
-fi
+done
 
 # ─── Remove per-project .agents/ sidecar ─────────────────────
 if [ -n "$_GIT_ROOT" ] && [ -d "$_GIT_ROOT/.agents/skills" ]; then
