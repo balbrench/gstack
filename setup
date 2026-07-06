@@ -24,6 +24,10 @@ FACTORY_SKILLS="$HOME/.factory/skills"
 FACTORY_GSTACK="$FACTORY_SKILLS/gstack"
 OPENCODE_SKILLS="$HOME/.config/opencode/skills"
 OPENCODE_GSTACK="$OPENCODE_SKILLS/gstack"
+CURSOR_SKILLS="$HOME/.cursor/skills"
+CURSOR_GSTACK="$CURSOR_SKILLS/gstack"
+SLATE_SKILLS="$HOME/.slate/skills"
+SLATE_GSTACK="$SLATE_SKILLS/gstack"
 
 IS_WINDOWS=0
 case "$(uname -s)" in
@@ -85,7 +89,7 @@ NO_TEAM_MODE=0
 PLAN_TUNE_HOOKS_MODE=""   # "" = resolve from env/config/prompt; "yes"/"no" = explicit
 while [ $# -gt 0 ]; do
   case "$1" in
-    --host) [ -z "$2" ] && echo "Missing value for --host (expected claude, codex, kiro, factory, opencode, openclaw, hermes, gbrain, or auto)" >&2 && exit 1; HOST="$2"; shift 2 ;;
+    --host) [ -z "$2" ] && echo "Missing value for --host (expected claude, codex, kiro, factory, opencode, cursor, slate, openclaw, hermes, gbrain, or auto)" >&2 && exit 1; HOST="$2"; shift 2 ;;
     --host=*) HOST="${1#--host=}"; shift ;;
     --local) LOCAL_INSTALL=1; shift ;;
     --prefix)    SKILL_PREFIX=1; SKILL_PREFIX_FLAG=1; shift ;;
@@ -101,7 +105,7 @@ while [ $# -gt 0 ]; do
 done
 
 case "$HOST" in
-  claude|codex|kiro|factory|opencode|auto) ;;
+  claude|codex|kiro|factory|opencode|cursor|slate|auto) ;;
   openclaw)
     echo ""
     echo "OpenClaw integration uses a different model — OpenClaw spawns Claude Code"
@@ -136,7 +140,7 @@ case "$HOST" in
     echo "GBrain setup and brain skills ship from the GBrain repo."
     echo ""
     exit 0 ;;
-  *) echo "Unknown --host value: $HOST (expected claude, codex, kiro, factory, opencode, openclaw, hermes, gbrain, or auto)" >&2; exit 1 ;;
+  *) echo "Unknown --host value: $HOST (expected claude, codex, kiro, factory, opencode, cursor, slate, openclaw, hermes, gbrain, or auto)" >&2; exit 1 ;;
 esac
 
 # ─── Resolve skill prefix preference ─────────────────────────
@@ -200,14 +204,21 @@ INSTALL_CODEX=0
 INSTALL_KIRO=0
 INSTALL_FACTORY=0
 INSTALL_OPENCODE=0
+INSTALL_CURSOR=0
+INSTALL_SLATE=0
 if [ "$HOST" = "auto" ]; then
   command -v claude >/dev/null 2>&1 && INSTALL_CLAUDE=1
   command -v codex >/dev/null 2>&1 && INSTALL_CODEX=1
   command -v kiro-cli >/dev/null 2>&1 && INSTALL_KIRO=1
   command -v droid >/dev/null 2>&1 && INSTALL_FACTORY=1
   command -v opencode >/dev/null 2>&1 && INSTALL_OPENCODE=1
+  # Cursor/Slate are IDEs: the CLI launcher is optional, so also treat an
+  # existing skills tree as presence (a bare ~/.cursor alone is too weak a
+  # signal — extensions and stale configs create it).
+  { command -v cursor >/dev/null 2>&1 || [ -d "$HOME/.cursor/skills" ]; } && INSTALL_CURSOR=1
+  { command -v slate >/dev/null 2>&1 || [ -d "$HOME/.slate/skills" ]; } && INSTALL_SLATE=1
   # If none found, default to claude
-  if [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 0 ] && [ "$INSTALL_KIRO" -eq 0 ] && [ "$INSTALL_FACTORY" -eq 0 ] && [ "$INSTALL_OPENCODE" -eq 0 ]; then
+  if [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 0 ] && [ "$INSTALL_KIRO" -eq 0 ] && [ "$INSTALL_FACTORY" -eq 0 ] && [ "$INSTALL_OPENCODE" -eq 0 ] && [ "$INSTALL_CURSOR" -eq 0 ] && [ "$INSTALL_SLATE" -eq 0 ]; then
     INSTALL_CLAUDE=1
   fi
 elif [ "$HOST" = "claude" ]; then
@@ -220,6 +231,10 @@ elif [ "$HOST" = "factory" ]; then
   INSTALL_FACTORY=1
 elif [ "$HOST" = "opencode" ]; then
   INSTALL_OPENCODE=1
+elif [ "$HOST" = "cursor" ]; then
+  INSTALL_CURSOR=1
+elif [ "$HOST" = "slate" ]; then
+  INSTALL_SLATE=1
 fi
 
 migrate_direct_codex_install() {
@@ -474,6 +489,19 @@ if [ "$INSTALL_OPENCODE" -eq 1 ] && [ "$NEEDS_BUILD" -eq 0 ]; then
     bun_cmd run gen:skill-docs --host opencode
   )
 fi
+
+# 1e/1f. Generate .cursor/ and .slate/ skill docs
+for _host in cursor slate; do
+  _flag_var="INSTALL_$(echo "$_host" | tr '[:lower:]' '[:upper:]')"
+  if [ "$(eval echo "\$$_flag_var")" = "1" ] && [ "$NEEDS_BUILD" -eq 0 ]; then
+    log "Generating .$_host/ skill docs..."
+    (
+      cd "$SOURCE_GSTACK_DIR"
+      bun_cmd install --frozen-lockfile 2>/dev/null || bun_cmd install
+      bun_cmd run gen:skill-docs --host "$_host"
+    )
+  fi
+done
 
 # 2. Ensure Playwright's Chromium is available.
 #
@@ -997,6 +1025,84 @@ link_opencode_skill_dirs() {
   fi
 }
 
+# Generic runtime root + skill linking for hosts whose HostConfig follows the
+# standard shape (generated docs in $gstack_dir/.<host>/skills, runtime assets
+# symlinked next to the root SKILL.md). Cursor and Slate use this; the older
+# bespoke functions above predate it. New hosts should use these two rather
+# than adding another copy-pasted pair — the cursor/slate gap happened exactly
+# because per-host blocks are easy to forget.
+create_generic_runtime_root() {
+  local host="$1"
+  local gstack_dir="$2"
+  local host_gstack="$3"
+  local gen_dir="$gstack_dir/.$host/skills"
+
+  if [ -L "$host_gstack" ]; then
+    rm -f "$host_gstack"
+  elif [ -d "$host_gstack" ] && [ "$host_gstack" != "$gstack_dir" ]; then
+    rm -rf "$host_gstack"
+  fi
+
+  mkdir -p "$host_gstack" "$host_gstack/browse" "$host_gstack/gstack-upgrade" "$host_gstack/review"
+
+  if [ -f "$gen_dir/gstack/SKILL.md" ]; then
+    _link_or_copy "$gen_dir/gstack/SKILL.md" "$host_gstack/SKILL.md"
+  fi
+  if [ -d "$gstack_dir/bin" ]; then
+    _link_or_copy "$gstack_dir/bin" "$host_gstack/bin"
+  fi
+  if [ -d "$gstack_dir/browse/dist" ]; then
+    _link_or_copy "$gstack_dir/browse/dist" "$host_gstack/browse/dist"
+  fi
+  if [ -d "$gstack_dir/browse/bin" ]; then
+    _link_or_copy "$gstack_dir/browse/bin" "$host_gstack/browse/bin"
+  fi
+  if [ -f "$gen_dir/gstack-upgrade/SKILL.md" ]; then
+    _link_or_copy "$gen_dir/gstack-upgrade/SKILL.md" "$host_gstack/gstack-upgrade/SKILL.md"
+  fi
+  for f in checklist.md TODOS-format.md; do
+    if [ -f "$gstack_dir/review/$f" ]; then
+      _link_or_copy "$gstack_dir/review/$f" "$host_gstack/review/$f"
+    fi
+  done
+  if [ -f "$gstack_dir/ETHOS.md" ]; then
+    _link_or_copy "$gstack_dir/ETHOS.md" "$host_gstack/ETHOS.md"
+  fi
+}
+
+link_generic_skill_dirs() {
+  local host="$1"
+  local gstack_dir="$2"
+  local skills_dir="$3"
+  local gen_dir="$gstack_dir/.$host/skills"
+  local linked=()
+
+  if [ ! -d "$gen_dir" ]; then
+    echo "  Generating .$host/ skill docs..."
+    ( cd "$gstack_dir" && bun run gen:skill-docs --host "$host" )
+  fi
+
+  if [ ! -d "$gen_dir" ]; then
+    echo "  warning: .$host/skills/ generation failed — run 'bun run gen:skill-docs --host $host' manually" >&2
+    return 1
+  fi
+
+  for skill_dir in "$gen_dir"/gstack*/; do
+    if [ -f "$skill_dir/SKILL.md" ]; then
+      skill_name="$(basename "$skill_dir")"
+      [ "$skill_name" = "gstack" ] && continue
+      target="$skills_dir/$skill_name"
+      if [ -L "$target" ] || [ ! -e "$target" ]; then
+        _link_or_copy "$skill_dir" "$target"
+        linked+=("$skill_name")
+      fi
+    fi
+  done
+  if [ ${#linked[@]} -gt 0 ]; then
+    echo "  linked skills: ${linked[*]}"
+  fi
+}
+
 # 4. Install for Claude (default)
 SKILLS_BASENAME="$(basename "$INSTALL_SKILLS_DIR")"
 SKILLS_PARENT_BASENAME="$(basename "$(dirname "$INSTALL_SKILLS_DIR")")"
@@ -1216,6 +1322,26 @@ if [ "$INSTALL_OPENCODE" -eq 1 ]; then
   echo "gstack ready (opencode)."
   echo "  browse: $BROWSE_BIN"
   echo "  opencode skills: $OPENCODE_SKILLS"
+fi
+
+# 6d. Install for Cursor
+if [ "$INSTALL_CURSOR" -eq 1 ]; then
+  mkdir -p "$CURSOR_SKILLS"
+  create_generic_runtime_root cursor "$SOURCE_GSTACK_DIR" "$CURSOR_GSTACK"
+  link_generic_skill_dirs cursor "$SOURCE_GSTACK_DIR" "$CURSOR_SKILLS"
+  echo "gstack ready (cursor)."
+  echo "  browse: $BROWSE_BIN"
+  echo "  cursor skills: $CURSOR_SKILLS"
+fi
+
+# 6e. Install for Slate
+if [ "$INSTALL_SLATE" -eq 1 ]; then
+  mkdir -p "$SLATE_SKILLS"
+  create_generic_runtime_root slate "$SOURCE_GSTACK_DIR" "$SLATE_GSTACK"
+  link_generic_skill_dirs slate "$SOURCE_GSTACK_DIR" "$SLATE_SKILLS"
+  echo "gstack ready (slate)."
+  echo "  browse: $BROWSE_BIN"
+  echo "  slate skills: $SLATE_SKILLS"
 fi
 
 # 7. Create .agents/ sidecar symlinks for the real Codex skill target.
