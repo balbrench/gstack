@@ -88,11 +88,27 @@ describe('resolve-user-slug fallback chain', () => {
   });
 
   test('persists resolution to user_slug_at_<hash> on first call', () => {
-    runConfig(['resolve-user-slug'], { GSTACK_HOME: TMP_HOME, USER: 'persisttest' });
+    // Seed a gbrain MCP endpoint so endpoint-hash is a deterministic hex hash.
+    // Without one it returns the documented literal "local" (which the config
+    // key then uses), so this test would only pass on machines that happen to
+    // have gbrain registered in ~/.claude.json.
+    writeFileSync(
+      join(TMP_HOME, '.claude.json'),
+      JSON.stringify({ mcpServers: { gbrain: { url: 'https://gbrain.test/mcp' } } })
+    );
+    runConfig(['resolve-user-slug'], { GSTACK_HOME: TMP_HOME, HOME: TMP_HOME, USER: 'persisttest' });
     const configFile = join(TMP_HOME, 'config.yaml');
     expect(existsSync(configFile)).toBe(true);
     const content = readFileSync(configFile, 'utf-8');
     expect(content).toMatch(/^user_slug_at_[a-f0-9]+:\s+persisttest/m);
+  });
+
+  test('persists under user_slug_at_local when no gbrain endpoint is configured', () => {
+    runConfig(['resolve-user-slug'], { GSTACK_HOME: TMP_HOME, HOME: TMP_HOME, USER: 'localtest' });
+    const configFile = join(TMP_HOME, 'config.yaml');
+    expect(existsSync(configFile)).toBe(true);
+    const content = readFileSync(configFile, 'utf-8');
+    expect(content).toMatch(/^user_slug_at_local:\s+localtest/m);
   });
 
   test('subsequent calls return same slug (stable across sessions)', () => {
