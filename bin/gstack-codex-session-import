@@ -64,8 +64,15 @@ case "$MODE" in
       echo "NO_SESSIONS: $CODEX_SESSIONS_ROOT does not exist"
       exit 0
     fi
-    LATEST=$(find "$CODEX_SESSIONS_ROOT" -type f -name "rollout-*.jsonl" -print 2>/dev/null \
-      | xargs ls -t 2>/dev/null | head -1 || true)
+    # Two steps, not `find | xargs ls -t`: GNU xargs runs `ls -t` even on
+    # empty input (unlike BSD xargs), which lists the cwd and "imports" an
+    # arbitrary file when the sessions dir is empty.
+    FOUND=$(find "$CODEX_SESSIONS_ROOT" -type f -name "rollout-*.jsonl" -print 2>/dev/null || true)
+    if [ -z "$FOUND" ]; then
+      echo "NO_SESSIONS: no rollout-*.jsonl files under $CODEX_SESSIONS_ROOT"
+      exit 0
+    fi
+    LATEST=$(printf '%s\n' "$FOUND" | xargs ls -t 2>/dev/null | head -1 || true)
     if [ -z "$LATEST" ]; then
       echo "NO_SESSIONS: no rollout-*.jsonl files under $CODEX_SESSIONS_ROOT"
       exit 0
