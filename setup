@@ -502,18 +502,25 @@ if [ "$INSTALL_OPENCODE" -eq 1 ] && [ "$NEEDS_BUILD" -eq 0 ]; then
   )
 fi
 
-# 1e/1f. Generate .cursor/ and .slate/ skill docs
-for _host in cursor slate; do
-  _flag_var="INSTALL_$(echo "$_host" | tr '[:lower:]' '[:upper:]')"
-  if [ "$(eval echo "\$$_flag_var")" = "1" ] && [ "$NEEDS_BUILD" -eq 0 ]; then
-    log "Generating .$_host/ skill docs..."
-    (
-      cd "$SOURCE_GSTACK_DIR"
-      bun_cmd install --frozen-lockfile 2>/dev/null || bun_cmd install
-      bun_cmd run gen:skill-docs --host "$_host"
-    )
-  fi
-done
+# 1e. Generate .cursor/ Cursor skill docs
+if [ "$INSTALL_CURSOR" -eq 1 ] && [ "$NEEDS_BUILD" -eq 0 ]; then
+  log "Generating .cursor/ skill docs..."
+  (
+    cd "$SOURCE_GSTACK_DIR"
+    bun_cmd install --frozen-lockfile 2>/dev/null || bun_cmd install
+    bun_cmd run gen:skill-docs --host cursor
+  )
+fi
+
+# 1f. Generate .slate/ Slate skill docs
+if [ "$INSTALL_SLATE" -eq 1 ] && [ "$NEEDS_BUILD" -eq 0 ]; then
+  log "Generating .slate/ skill docs..."
+  (
+    cd "$SOURCE_GSTACK_DIR"
+    bun_cmd install --frozen-lockfile 2>/dev/null || bun_cmd install
+    bun_cmd run gen:skill-docs --host slate
+  )
+fi
 
 # 2. Ensure Playwright's Chromium is available.
 #
@@ -529,8 +536,10 @@ done
 # the whole script before any diagnostic prints — the historical failure mode
 # was a raw Node stack trace and zero skills installed.
 BROWSER_READY=1
+BROWSER_SKIPPED=0
 if [ "${GSTACK_SKIP_PLAYWRIGHT:-0}" = "1" ]; then
   BROWSER_READY=0
+  BROWSER_SKIPPED=1
   log "Skipping Playwright Chromium check (GSTACK_SKIP_PLAYWRIGHT=1)."
 elif ! ensure_playwright_browser; then
   if [ "$IS_WINDOWS" -eq 1 ] && ! command -v node >/dev/null 2>&1; then
@@ -1049,6 +1058,17 @@ create_generic_runtime_root() {
   local host_gstack="$3"
   local gen_dir="$gstack_dir/.$host/skills"
 
+  # Direct-install guard: if the gstack repo IS the runtime-root target (user
+  # cloned straight into ~/.<host>/skills/gstack), linking would overwrite the
+  # repo's tracked SKILL.md and then die on `ln` self-link errors. Codex has a
+  # migration for this layout; here we stop with instructions instead.
+  if [ -e "$host_gstack" ] && [ "$(cd "$host_gstack" 2>/dev/null && pwd -P)" = "$(cd "$gstack_dir" && pwd -P)" ]; then
+    echo "gstack setup failed: the gstack repo is cloned directly at $host_gstack" >&2
+    echo "  Move it out of the skills tree and re-run, e.g.:" >&2
+    echo "    mv \"$host_gstack\" ~/gstack && cd ~/gstack && ./setup --host $host" >&2
+    exit 1
+  fi
+
   if [ -L "$host_gstack" ]; then
     rm -f "$host_gstack"
   elif [ -d "$host_gstack" ] && [ "$host_gstack" != "$gstack_dir" ]; then
@@ -1091,12 +1111,19 @@ link_generic_skill_dirs() {
 
   if [ ! -d "$gen_dir" ]; then
     echo "  Generating .$host/ skill docs..."
-    ( cd "$gstack_dir" && bun run gen:skill-docs --host "$host" )
+    # Guarded: a bare failing subshell aborts all of setup under `set -e`
+    # before the warning below can print (same class as the Playwright bug).
+    if ! ( cd "$gstack_dir" && bun run gen:skill-docs --host "$host" ); then
+      : # fall through to the missing-dir warning
+    fi
   fi
 
   if [ ! -d "$gen_dir" ]; then
-    echo "  warning: .$host/skills/ generation failed — run 'bun run gen:skill-docs --host $host' manually" >&2
-    return 1
+    # Warn-and-continue, not return 1: callers invoke this in plain position,
+    # where a nonzero return kills the rest of setup under `set -e`.
+    echo "  warning: $host skills not installed — .$host/skills/ generation failed." >&2
+    echo "  Run 'bun run gen:skill-docs --host $host' then re-run ./setup." >&2
+    return 0
   fi
 
   for skill_dir in "$gen_dir"/gstack*/; do
@@ -1104,6 +1131,11 @@ link_generic_skill_dirs() {
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
+      # Windows installs are real copies (no symlinks without Developer Mode);
+      # refresh ours on re-run or they stay frozen at first-install content.
+      if [ "$IS_WINDOWS" -eq 1 ] && [ -d "$target" ] && [ ! -L "$target" ]; then
+        rm -rf "$target"
+      fi
       if [ -L "$target" ] || [ ! -e "$target" ]; then
         _link_or_copy "$skill_dir" "$target"
         linked+=("$skill_name")
@@ -1695,8 +1727,14 @@ fi
 
 # ─── Final status ─────────────────────────────────────────────────────────────
 # Repeated here because the browser warning above scrolls away under the
-# per-skill install output; this is the last thing the user reads.
-if [ "$BROWSER_READY" -eq 0 ]; then
+# per-skill install output; this is the last thing the user reads. A deliberate
+# GSTACK_SKIP_PLAYWRIGHT=1 opt-out gets a neutral note, not a failure banner —
+# CI and corporate installs that set it are configured, not broken.
+if [ "$BROWSER_SKIPPED" -eq 1 ]; then
+  log ""
+  log "Setup complete. Browser support was skipped (GSTACK_SKIP_PLAYWRIGHT=1);"
+  log "browser-driven skills stay disabled until a run without it."
+elif [ "$BROWSER_READY" -eq 0 ]; then
   echo ""
   echo "Setup complete — WITHOUT browser support (Chromium unavailable)."
   echo "  Browser-driven skills (/browse, /qa, /design-review live audits,"
