@@ -67,6 +67,12 @@ header() {
 version_of() { "$1" --version 2>/dev/null | head -1 | tr -d '\r'; }
 
 # ─── Required prerequisites ──────────────────────────────────────────────────
+# Only bun blocks (row fail → exit 1): ./setup cannot build without it.
+# git and node are warnings even here — setup completes without git (its only
+# git call is best-effort), and a missing node on Windows just disables
+# browser skills, which setup now degrades around. Blocking setup on either
+# would recreate the all-or-nothing install this tool exists to prevent;
+# workflow skills that need git at runtime say so when they run.
 check_required() {
   header "Required"
   if command -v bun >/dev/null 2>&1; then
@@ -78,14 +84,14 @@ check_required() {
   if command -v git >/dev/null 2>&1; then
     [ "$PREFLIGHT" -eq 0 ] && row ok "git" "$(git --version 2>/dev/null | tr -d '\r')"
   else
-    row fail "git" "not found — install: https://git-scm.com/"
+    row warn "git" "not found — install works, but /ship, /review, and most workflow skills need it: https://git-scm.com/"
   fi
 
   if [ "$IS_WINDOWS" -eq 1 ]; then
     if command -v node >/dev/null 2>&1; then
       [ "$PREFLIGHT" -eq 0 ] && row ok "node (Windows)" "$(version_of node)"
     else
-      row fail "node (Windows)" "required on Windows for browser skills (oven-sh/bun#4253) — https://nodejs.org/"
+      row warn "node (Windows)" "browser skills need it on Windows (oven-sh/bun#4253) — https://nodejs.org/"
     fi
   fi
 }
@@ -148,8 +154,15 @@ check_install() {
 check_optional() {
   header "Optional tools (skills degrade gracefully without these)"
 
+  # gh auth status is a live network round-trip; bound it so the diagnostic
+  # tool can't wedge on the flaky network it may be diagnosing.
+  _bounded() {
+    if command -v timeout >/dev/null 2>&1; then timeout 10 "$@";
+    elif command -v gtimeout >/dev/null 2>&1; then gtimeout 10 "$@";
+    else "$@"; fi
+  }
   if command -v gh >/dev/null 2>&1; then
-    if gh auth status >/dev/null 2>&1; then
+    if _bounded gh auth status >/dev/null 2>&1; then
       row ok "gh" "authenticated (used by /ship, /spec, /review PRs)"
     else
       row warn "gh" "installed but not authenticated — run: gh auth login"
