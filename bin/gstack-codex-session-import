@@ -64,17 +64,22 @@ case "$MODE" in
       echo "NO_SESSIONS: $CODEX_SESSIONS_ROOT does not exist"
       exit 0
     fi
-    # Two steps, not `find | xargs ls -t`: GNU xargs runs `ls -t` even on
-    # empty input (unlike BSD xargs), which lists the cwd and "imports" an
-    # arbitrary file when the sessions dir is empty.
-    FOUND=$(find "$CODEX_SESSIONS_ROOT" -type f -name "rollout-*.jsonl" -print 2>/dev/null || true)
-    if [ -z "$FOUND" ]; then
+    # Collect into an array (NUL-delimited), then let ls -t sort by mtime.
+    # Not `find | xargs ls -t`: GNU xargs runs `ls -t` even on empty input
+    # (unlike BSD xargs), which lists the cwd and "imports" an arbitrary file
+    # when the sessions dir is empty — and unquoted xargs word-splits paths,
+    # so a home directory containing a space produced a false NO_SESSIONS.
+    FOUND_FILES=()
+    while IFS= read -r -d '' f; do
+      FOUND_FILES+=("$f")
+    done < <(find "$CODEX_SESSIONS_ROOT" -type f -name "rollout-*.jsonl" -print0 2>/dev/null)
+    if [ "${#FOUND_FILES[@]}" -eq 0 ]; then
       echo "NO_SESSIONS: no rollout-*.jsonl files under $CODEX_SESSIONS_ROOT"
       exit 0
     fi
-    LATEST=$(printf '%s\n' "$FOUND" | xargs ls -t 2>/dev/null | head -1 || true)
+    LATEST=$(ls -t "${FOUND_FILES[@]}" 2>/dev/null | head -1 || true)
     if [ -z "$LATEST" ]; then
-      echo "NO_SESSIONS: no rollout-*.jsonl files under $CODEX_SESSIONS_ROOT"
+      echo "NO_SESSIONS: found session files but could not stat them under $CODEX_SESSIONS_ROOT" >&2
       exit 0
     fi
     SESSION_FILES=("$LATEST")
