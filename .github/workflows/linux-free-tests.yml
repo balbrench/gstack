@@ -1,0 +1,133 @@
+name: Linux Free Tests
+
+# The full free test suite (~340 files across browse/test, test, make-pdf/test)
+# on Linux, blocking every PR. Before this workflow the free suite ran in CI
+# only as a ~13-file curated subset on Windows (windows-free-tests.yml) — a
+# unit regression or a tripped static invariant (hermetic wiring, raw-ln
+# guard, drift checks) could land on main unless someone happened to run
+# `bun test` locally.
+#
+# Reuses the pre-baked eval CI image (claude CLI, Playwright Chromium, Xvfb,
+# fonts, node_modules cache), so browser-backed tests run for real. The image
+# is content-hash keyed — build-image is a manifest check unless
+# Dockerfile.ci/package.json/bun.lock changed.
+#
+# Exclusions:
+#   - make-pdf/test/e2e/ — long-running render gates with their own dedicated
+#     workflow (make-pdf-gate.yml, Linux + macOS); no point double-running.
+#   - paid evals are excluded by scripts/test-free-shards.ts itself.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: linux-free-${{ github.head_ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}/ci
+
+jobs:
+  # Same image + tag key as evals.yml — whichever workflow runs first builds,
+  # the other gets a cache hit on the manifest check.
+  build-image:
+    runs-on: ubicloud-standard-8
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image-tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: meta
+        run: echo "tag=${{ env.IMAGE }}:${{ hashFiles('.github/docker/Dockerfile.ci', 'package.json', 'bun.lock') }}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check if image exists
+        id: check
+        run: |
+          if docker manifest inspect ${{ steps.meta.outputs.tag }} > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.check.outputs.exists == 'false'
+        run: cp package.json bun.lock .github/docker/
+
+      - if: steps.check.outputs.exists == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .github/docker
+          file: .github/docker/Dockerfile.ci
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.tag }}
+            ${{ env.IMAGE }}:latest
+
+  free-tests:
+    runs-on: ubicloud-standard-8
+    needs: build-image
+    container:
+      image: ${{ needs.build-image.outputs.image-tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      # Non-root: several tests assert permission semantics (read-only files,
+      # 0600 modes) that are meaningless as root.
+      options: --user runner
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Bun creates root-owned temp dirs during Docker build. GH Actions runs as
+      # runner user with HOME=/github/home. Redirect bun's cache to a writable dir.
+      - name: Fix bun temp
+        run: |
+          mkdir -p /home/runner/.cache/bun
+          {
+            echo "BUN_INSTALL_CACHE_DIR=/home/runner/.cache/bun"
+            echo "BUN_TMPDIR=/home/runner/.cache/bun"
+            echo "TMPDIR=/home/runner/.cache"
+          } >> "$GITHUB_ENV"
+
+      - name: Configure git identity (required by tests that init temp repos)
+        run: |
+          git config --global user.email "linux-free-ci@gstack.test"
+          git config --global user.name "Linux Free CI"
+          git config --global init.defaultBranch main
+
+      # Recursive copy, not symlink/hardlink — see evals.yml for why.
+      - name: Restore deps
+        run: |
+          if [ -d /opt/node_modules_cache ] && diff -q /opt/node_modules_cache/.package.json package.json >/dev/null 2>&1; then
+            cp -r /opt/node_modules_cache node_modules
+          else
+            bun install
+          fi
+
+      # Tests read generated host SKILL.md outputs and the compiled browse
+      # binary; full build produces both.
+      - run: bun run build
+
+      - name: Run free test shard ${{ matrix.shard }}/4
+        # --test-timeout 60000: browse integration tests spawn real servers and
+        # Chromium; the 10s default that keeps local runs honest is too tight
+        # in a container. The job-level timeout-minutes bounds the suite.
+        run: |
+          bun run scripts/test-free-shards.ts \
+            --exclude make-pdf/test/e2e/ \
+            --shards 4 --shard ${{ matrix.shard }} \
+            --test-timeout 60000

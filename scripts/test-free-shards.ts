@@ -219,8 +219,8 @@ export function assignFilesToShards(files: string[], shardCount: number): string
     .filter(filesInShard => filesInShard.length > 0);
 }
 
-export function buildShardArgs(files: string[]): string[] {
-  return ['test', ...files, '--max-concurrency=1', `--timeout=${FREE_TEST_TIMEOUT_MS}`];
+export function buildShardArgs(files: string[], testTimeoutMs = FREE_TEST_TIMEOUT_MS): string[] {
+  return ['test', ...files, '--max-concurrency=1', `--timeout=${testTimeoutMs}`];
 }
 
 type CliOptions = {
@@ -229,6 +229,8 @@ type CliOptions = {
   windowsOnly: boolean;
   shardCount: number;
   shardIndex: number | null;
+  excludePrefixes: string[];
+  testTimeoutMs: number;
 };
 
 function parseCliOptions(argv: string[]): CliOptions {
@@ -237,6 +239,8 @@ function parseCliOptions(argv: string[]): CliOptions {
   let windowsOnly = false;
   let shardCount = DEFAULT_SHARD_COUNT;
   let shardIndex: number | null = null;
+  const excludePrefixes: string[] = [];
+  let testTimeoutMs = FREE_TEST_TIMEOUT_MS;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -257,10 +261,27 @@ function parseCliOptions(argv: string[]): CliOptions {
       index += 1;
       continue;
     }
+    if (arg === '--exclude') {
+      const value = argv[index + 1];
+      if (!value) throw new Error('Missing value for --exclude');
+      excludePrefixes.push(normalizeRelativePath(value));
+      index += 1;
+      continue;
+    }
+    if (arg === '--test-timeout') {
+      const value = argv[index + 1];
+      if (!value) throw new Error('Missing value for --test-timeout');
+      testTimeoutMs = Number.parseInt(value, 10);
+      if (!Number.isInteger(testTimeoutMs) || testTimeoutMs <= 0) {
+        throw new Error(`--test-timeout must be a positive integer (ms). Received: ${value}`);
+      }
+      index += 1;
+      continue;
+    }
     throw new Error(`Unknown argument: ${arg}`);
   }
 
-  return { dryRun, listOnly, windowsOnly, shardCount, shardIndex };
+  return { dryRun, listOnly, windowsOnly, shardCount, shardIndex, excludePrefixes, testTimeoutMs };
 }
 
 function formatShardSummary(shards: string[][]): string[] {
@@ -271,10 +292,10 @@ function formatShardSummary(shards: string[][]): string[] {
   });
 }
 
-function runShard(files: string[], shardNumber: number, totalShards: number): number {
+function runShard(files: string[], shardNumber: number, totalShards: number, testTimeoutMs: number): number {
   const header = `[test:free] shard ${shardNumber}/${totalShards} (${files.length} files)`;
   console.log(header);
-  const result = spawnSync(process.execPath, buildShardArgs(files), {
+  const result = spawnSync(process.execPath, buildShardArgs(files, testTimeoutMs), {
     cwd: ROOT,
     stdio: 'inherit',
     env: process.env,
@@ -293,9 +314,16 @@ function main(): number {
   }
 
   let files = allFiles;
+  if (options.excludePrefixes.length > 0) {
+    const before = files.length;
+    files = files.filter(
+      file => !options.excludePrefixes.some(prefix => file.startsWith(prefix))
+    );
+    console.log(`[test:free] excluded ${before - files.length} files via --exclude (${options.excludePrefixes.join(', ')})`);
+  }
   let curationReport: CurationResult | null = null;
   if (options.windowsOnly) {
-    curationReport = curateWindowsSafe(allFiles);
+    curationReport = curateWindowsSafe(files);
     files = curationReport.safe;
     console.log(`[test:free] curated ${files.length} Windows-safe tests (${curationReport.excluded.length} excluded)`);
     if (options.listOnly && curationReport.excluded.length > 0) {
@@ -323,11 +351,11 @@ function main(): number {
     if (!Number.isInteger(options.shardIndex) || options.shardIndex < 1 || options.shardIndex > shards.length) {
       throw new Error(`--shard must be between 1 and ${shards.length}. Received: ${options.shardIndex}`);
     }
-    return runShard(shards[options.shardIndex - 1], options.shardIndex, shards.length);
+    return runShard(shards[options.shardIndex - 1], options.shardIndex, shards.length, options.testTimeoutMs);
   }
 
   for (let index = 0; index < shards.length; index += 1) {
-    const exitCode = runShard(shards[index], index + 1, shards.length);
+    const exitCode = runShard(shards[index], index + 1, shards.length, options.testTimeoutMs);
     if (exitCode !== 0) return exitCode;
   }
 
