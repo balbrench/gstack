@@ -52,11 +52,10 @@ phase ever ran**. Result: `~/.claude/skills/` empty, `~/.gstack/` never created.
 Every non-browser skill (office-hours, review, ship, spec, investigate, cso —
 the majority of the product) would have worked fine.
 
-**Fix:** Reorder setup — link skills *first*, treat the browser as an optional
-component that degrades gracefully: print "browse/qa disabled — run
-`gstack-doctor --fix-browser` when you have network access" and exit 0.
-`GSTACK_SKIP_PLAYWRIGHT=1` already exists but is undocumented and not suggested
-in the failure path.
+**Fix (SHIPPED on this branch):** Browser install is now non-fatal — setup
+links every skill, prints a degraded-mode warning + recovery command, and
+exits 0. `GSTACK_SKIP_PLAYWRIGHT=1` (previously set by windows-setup-e2e.yml
+but read by nothing) is now honored.
 
 ### E2. The friendly error message is unreachable code (HIGH — confirmed bug)
 
@@ -347,12 +346,22 @@ one flag-parsing IIFE five times (`:78,:97,:113,:131,:151`).
 
 ## Prioritized roadmap
 
-**Week 1 — stop losing installs (small, high yield):**
-1. Fail-soft setup: skills link first, browser optional, fix the `set -e`
-   swallowed-error bug (E1, E2, E3).
-2. Wire cursor/slate into setup + auto-detect, or pull them from README (E4).
-3. `bin/gstack-doctor` + Quick Start step 0 (I1, U2).
-4. Linux free-test workflow on every PR (T1).
+**Week 1 — stop losing installs (small, high yield) — SHIPPED on this branch:**
+1. ~~Fail-soft setup: skills link first, browser optional, fix the `set -e`
+   swallowed-error bug (E1, E2, E3).~~ Done — browser failure is now non-fatal
+   with a clear warning; `GSTACK_SKIP_PLAYWRIGHT=1` honored.
+2. ~~Wire cursor/slate into setup + auto-detect (E4).~~ Done — plus generic
+   host linking/uninstall so future hosts can't be forgotten; the uninstall
+   host-coverage gap (I2) and the real-directory Claude skill cleanup bug are
+   also fixed.
+3. ~~`bin/gstack-doctor` + Quick Start step 0 (I1).~~ Done — with `--preflight`
+   mode called from setup; README Quick Start + Troubleshooting updated, the
+   "30 seconds" claim corrected (I6).
+4. ~~Linux free-test workflow on every PR (T1).~~ Done — 4-shard matrix in the
+   prebaked CI image. Bringing the suite up on Linux immediately caught a real
+   Linux-only product bug (gstack-codex-session-import imported an arbitrary
+   cwd file on empty sessions dir — GNU vs BSD xargs) and one
+   author-machine-only test.
 
 **Week 2 — kill the drift class permanently:**
 5. Generate all skill catalogs (README tables, CLAUDE.md paste, AGENTS.md,
