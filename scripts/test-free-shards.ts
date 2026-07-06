@@ -271,10 +271,12 @@ function parseCliOptions(argv: string[]): CliOptions {
     if (arg === '--test-timeout') {
       const value = argv[index + 1];
       if (!value) throw new Error('Missing value for --test-timeout');
-      testTimeoutMs = Number.parseInt(value, 10);
-      if (!Number.isInteger(testTimeoutMs) || testTimeoutMs <= 0) {
+      // Strict digits-only: parseInt('60s') === 60 would silently run every
+      // test with a 60ms timeout instead of rejecting the malformed value.
+      if (!/^\d+$/.test(value) || Number.parseInt(value, 10) <= 0) {
         throw new Error(`--test-timeout must be a positive integer (ms). Received: ${value}`);
       }
+      testTimeoutMs = Number.parseInt(value, 10);
       index += 1;
       continue;
     }
@@ -320,6 +322,11 @@ function main(): number {
       file => !options.excludePrefixes.some(prefix => file.startsWith(prefix))
     );
     console.log(`[test:free] excluded ${before - files.length} files via --exclude (${options.excludePrefixes.join(', ')})`);
+    if (files.length === 0) {
+      // An exclude that eats the whole suite must fail loudly — exiting 0
+      // having run nothing reads as a green run.
+      throw new Error('All test files were excluded via --exclude — nothing to run.');
+    }
   }
   let curationReport: CurationResult | null = null;
   if (options.windowsOnly) {

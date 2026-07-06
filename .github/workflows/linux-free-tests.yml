@@ -23,7 +23,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: linux-free-${{ github.head_ref }}
+  # head_ref is empty on workflow_dispatch; without the fallback, manual runs
+  # on different branches share one group and cancel each other.
+  group: linux-free-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 env:
