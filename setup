@@ -475,44 +475,69 @@ if [ "$INSTALL_OPENCODE" -eq 1 ] && [ "$NEEDS_BUILD" -eq 0 ]; then
   )
 fi
 
-# 2. Ensure Playwright's Chromium is available
-if ! ensure_playwright_browser; then
-  echo "Installing Playwright Chromium..."
-  (
-    cd "$SOURCE_GSTACK_DIR"
-    bunx playwright install chromium
-  )
-
-  if [ "$IS_WINDOWS" -eq 1 ]; then
-    # On Windows, Node.js launches Chromium (not Bun — see oven-sh/bun#4253).
-    # Ensure playwright is importable by Node from the gstack directory.
-    if ! command -v node >/dev/null 2>&1; then
-      echo "gstack setup failed: Node.js is required on Windows (Bun cannot launch Chromium due to a pipe bug)" >&2
-      echo "  Install Node.js: https://nodejs.org/" >&2
-      exit 1
-    fi
-    echo "Windows detected — verifying Node.js can load Playwright..."
-    (
-      cd "$SOURCE_GSTACK_DIR"
-      # Bun's node_modules already has playwright; verify Node can require it
-      node -e "require('playwright')" 2>/dev/null || npm install --no-save playwright
-      # @ngrok/ngrok is externalized in server-node.mjs and resolved at runtime.
-      # Verify the platform-specific native binary is installed so /pair-agent
-      # tunnels don't fail later with a cryptic module-not-found error.
-      node -e "require('@ngrok/ngrok')" 2>/dev/null || npm install --no-save @ngrok/ngrok
-    )
-  fi
-fi
-
-if ! ensure_playwright_browser; then
-  if [ "$IS_WINDOWS" -eq 1 ]; then
-    echo "gstack setup failed: Playwright Chromium could not be launched via Node.js" >&2
-    echo "  This is a known issue with Bun on Windows (oven-sh/bun#4253)." >&2
-    echo "  Ensure Node.js is installed and 'node -e \"require('playwright')\"' works." >&2
+# 2. Ensure Playwright's Chromium is available.
+#
+# NOT fatal. Most skills (office-hours, plan reviews, /review, /ship, /spec,
+# /investigate, /cso, ...) never launch a browser — only /browse, /qa,
+# /design-review live audits, /benchmark, /canary, and make-pdf rendering need
+# Chromium. If the download fails (offline, blocked CDN, corporate proxy),
+# install everything else and tell the user how to enable browser skills later.
+# Skip the check/download entirely with GSTACK_SKIP_PLAYWRIGHT=1.
+#
+# Every failable command below is wrapped in a conditional: under `set -e` a
+# bare failing subshell (e.g. `( bunx playwright install chromium )`) aborts
+# the whole script before any diagnostic prints — the historical failure mode
+# was a raw Node stack trace and zero skills installed.
+BROWSER_READY=1
+if [ "${GSTACK_SKIP_PLAYWRIGHT:-0}" = "1" ]; then
+  BROWSER_READY=0
+  log "Skipping Playwright Chromium check (GSTACK_SKIP_PLAYWRIGHT=1)."
+elif ! ensure_playwright_browser; then
+  if [ "$IS_WINDOWS" -eq 1 ] && ! command -v node >/dev/null 2>&1; then
+    # On Windows, Node.js launches Chromium (not Bun — see oven-sh/bun#4253),
+    # so without node there is no point downloading the browser.
+    BROWSER_READY=0
+    echo "warning: Node.js is required on Windows for browser skills (Bun cannot launch Chromium due to a pipe bug)" >&2
+    echo "  Install Node.js (https://nodejs.org/) and re-run ./setup to enable them." >&2
   else
-    echo "gstack setup failed: Playwright Chromium could not be launched" >&2
+    echo "Installing Playwright Chromium..."
+    if ! (
+      cd "$SOURCE_GSTACK_DIR"
+      bunx playwright install chromium
+    ); then
+      BROWSER_READY=0
+    fi
+
+    if [ "$IS_WINDOWS" -eq 1 ] && [ "$BROWSER_READY" -eq 1 ]; then
+      echo "Windows detected — verifying Node.js can load Playwright..."
+      (
+        cd "$SOURCE_GSTACK_DIR"
+        # Bun's node_modules already has playwright; verify Node can require it
+        node -e "require('playwright')" 2>/dev/null || npm install --no-save playwright
+        # @ngrok/ngrok is externalized in server-node.mjs and resolved at runtime.
+        # Verify the platform-specific native binary is installed so /pair-agent
+        # tunnels don't fail later with a cryptic module-not-found error.
+        node -e "require('@ngrok/ngrok')" 2>/dev/null || npm install --no-save @ngrok/ngrok
+      ) || BROWSER_READY=0
+    fi
+
+    if [ "$BROWSER_READY" -eq 1 ] && ! ensure_playwright_browser; then
+      BROWSER_READY=0
+    fi
   fi
-  exit 1
+
+  if [ "$BROWSER_READY" -eq 0 ]; then
+    echo "" >&2
+    echo "warning: Playwright Chromium is not available — continuing without browser skills." >&2
+    echo "  Disabled until fixed: /browse, /qa, /design-review live audits, /benchmark," >&2
+    echo "  /canary, and make-pdf diagram rendering. Everything else installs normally." >&2
+    if [ "$IS_WINDOWS" -eq 1 ]; then
+      echo "  On Windows, Chromium launches via Node.js (oven-sh/bun#4253) — check that" >&2
+      echo "  'node -e \"require('playwright')\"' works." >&2
+    fi
+    echo "  To enable later: cd $SOURCE_GSTACK_DIR && bunx playwright install chromium && ./setup" >&2
+    echo "" >&2
+  fi
 fi
 
 # 2b. Ensure a color-emoji font is installed so make-pdf emoji render (Linux).
@@ -1528,4 +1553,18 @@ if ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG_FILE" 2>/dev/null; then
   log "Tip: gstack can block pushes containing credentials (per-repo git hook)."
   log "     Enable once: gstack-config set redact_prepush_hook true — /ship"
   log "     installs the hook automatically in every repo you ship from."
+fi
+
+# ─── Final status ─────────────────────────────────────────────────────────────
+# Repeated here because the browser warning above scrolls away under the
+# per-skill install output; this is the last thing the user reads.
+if [ "$BROWSER_READY" -eq 0 ]; then
+  echo ""
+  echo "Setup complete — WITHOUT browser support (Chromium unavailable)."
+  echo "  Browser-driven skills (/browse, /qa, /design-review live audits,"
+  echo "  /benchmark, /canary, make-pdf rendering) are disabled until you run:"
+  echo "    cd $SOURCE_GSTACK_DIR && bunx playwright install chromium && ./setup"
+else
+  log ""
+  log "Setup complete."
 fi
